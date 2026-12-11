@@ -1,0 +1,258 @@
+blueprint:
+  name: Poêle à bois – baisser la parallèle de la courbe de chauffe
+  author: Granduche
+  source_url: https://github.com/Granduche/HA-chaudiere/blob/main/blueprints/automation/poele/baisse_parallele_courbe_chauffe.yaml
+  description: >
+    Quand la température d'une pièce (ex. le salon chauffé par un poêle à bois)
+    dépasse un seuil, la parallèle (niveau) de la courbe de chauffe de la
+    chaudière est baissée de X degrés. Quand la pièce redescend sous
+    « seuil − hystérésis », la valeur normale est remise.
+
+
+    Prévu pour une chaudière Viessmann pilotée par OptoV, mais fonctionne avec
+    n'importe quelle entité « number ». La valeur n'est écrite que si elle doit
+    changer (les régulations stockent leurs réglages en EEPROM). Si la sonde ou
+    l'entité de la parallèle est indisponible, rien n'est fait.
+  domain: automation
+  input:
+    entites:
+      name: Capteurs et entités
+      icon: mdi:thermometer
+      input:
+        sonde:
+          name: Sonde de température intérieure
+          description: La sonde de la pièce chauffée par le poêle.
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+                  device_class: temperature
+        parallele:
+          name: Parallèle de la courbe de chauffe
+          description: >
+            L'entité « number » de la parallèle (niveau) de la courbe de chauffe,
+            par ex. « Parallèle courbe de chauffe A1 » dans OptoV.
+          selector:
+            entity:
+              filter:
+                - domain: number
+        autorisation:
+          name: Interrupteur d'activation (optionnel)
+          description: >
+            Un input_boolean ou un switch. S'il est choisi, l'automatisation n'agit
+            que lorsqu'il est allumé. Laisse vide pour toujours agir.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain:
+                    - input_boolean
+                    - switch
+    temperatures:
+      name: Températures
+      icon: mdi:thermostat
+      input:
+        seuil:
+          name: Seuil
+          description: Au-dessus de cette température, la parallèle est baissée.
+          default: 21
+          selector:
+            number:
+              min: 10
+              max: 30
+              step: 0.1
+              unit_of_measurement: °C
+              mode: box
+        hysteresis:
+          name: Hystérésis
+          description: >
+            La valeur normale est remise sous « seuil − hystérésis ». Évite les
+            allers-retours autour du seuil.
+          default: 0.5
+          selector:
+            number:
+              min: 0
+              max: 5
+              step: 0.1
+              unit_of_measurement: °C
+              mode: box
+    reglages:
+      name: Parallèle
+      icon: mdi:chart-bell-curve
+      input:
+        parallele_normale:
+          name: Parallèle normale
+          description: La valeur habituelle, quand le poêle ne chauffe pas.
+          default: 0
+          selector:
+            number:
+              min: -20
+              max: 50
+              step: 1
+              unit_of_measurement: K
+              mode: box
+        baisse:
+          name: Baisse (X degrés)
+          description: De combien baisser la parallèle quand la pièce est trop chaude.
+          default: 5
+          selector:
+            number:
+              min: 1
+              max: 30
+              step: 1
+              unit_of_measurement: K
+              mode: box
+        parallele_mini:
+          name: Parallèle minimale
+          description: >
+            La parallèle ne descend jamais en dessous de cette valeur (en plus de
+            la limite propre à l'entité).
+          default: -13
+          selector:
+            number:
+              min: -20
+              max: 50
+              step: 1
+              unit_of_measurement: K
+              mode: box
+    temporisation:
+      name: Temporisation
+      icon: mdi:timer-outline
+      input:
+        delai:
+          name: Délai de confirmation
+          description: Durée pendant laquelle la température doit rester au-delà du seuil avant d'agir.
+          default:
+            minutes: 10
+          selector:
+            duration: {}
+        intervalle_rattrapage:
+          name: Vérification périodique
+          description: >
+            Revérifie régulièrement que la parallèle a la bonne valeur, pour
+            rattraper un changement manqué (sonde indisponible, réglage fait sur
+            la chaudière…).
+          default: "/30"
+          selector:
+            select:
+              options:
+                - label: Toutes les 10 minutes
+                  value: "/10"
+                - label: Toutes les 15 minutes
+                  value: "/15"
+                - label: Toutes les 30 minutes
+                  value: "/30"
+                - label: Toutes les heures
+                  value: "0"
+        rattrapage_actif:
+          name: Activer la vérification périodique
+          default: true
+          selector:
+            boolean: {}
+        delai_demarrage:
+          name: Attente après le démarrage de Home Assistant
+          description: Laisse le temps à l'intégration de lire la chaudière.
+          default:
+            minutes: 2
+          selector:
+            duration: {}
+    journal:
+      name: Journal
+      icon: mdi:notebook-outline
+      input:
+        journaliser:
+          name: Noter chaque changement dans le journal de bord
+          default: true
+          selector:
+            boolean: {}
+
+mode: queued
+max: 3
+
+trigger_variables:
+  t_sonde: !input sonde
+  t_seuil: !input seuil
+  t_hyst: !input hysteresis
+
+trigger:
+  - platform: numeric_state
+    entity_id: !input sonde
+    above: !input seuil
+    for: !input delai
+    id: chaud
+  - platform: template
+    value_template: >
+      {{ states(t_sonde) | float(none) is not none
+         and states(t_sonde) | float < (t_seuil | float - t_hyst | float) }}
+    for: !input delai
+    id: froid
+  - platform: homeassistant
+    event: start
+    id: demarrage
+  - platform: time_pattern
+    minutes: !input intervalle_rattrapage
+    id: rattrapage
+
+variables:
+  sonde: !input sonde
+  cible: !input parallele
+  autorisation: !input autorisation
+  seuil: !input seuil
+  hyst: !input hysteresis
+  normale: !input parallele_normale
+  baisse: !input baisse
+  mini_utilisateur: !input parallele_mini
+  rattrapage_actif: !input rattrapage_actif
+  journaliser: !input journaliser
+  mini: >
+    {{ [mini_utilisateur | float, state_attr(cible, 'min') | float(-100)] | max }}
+  reduite: "{{ [ (normale | float) - (baisse | float), mini | float ] | max }}"
+
+condition:
+  - "{{ trigger.id != 'rattrapage' or rattrapage_actif }}"
+  - "{{ autorisation in ['', none] or is_state(autorisation, 'on') }}"
+
+action:
+  - if:
+      - condition: trigger
+        id: demarrage
+    then:
+      - delay: !input delai_demarrage
+  - variables:
+      temp: "{{ states(sonde) | float(none) }}"
+      actuelle: "{{ states(cible) | float(none) }}"
+  - condition: template
+    value_template: "{{ temp is not none and actuelle is not none }}"
+  - choose:
+      - conditions:
+          - "{{ temp > seuil | float and actuelle != reduite | float }}"
+        sequence:
+          - service: number.set_value
+            target:
+              entity_id: !input parallele
+            data:
+              value: "{{ reduite }}"
+          - if:
+              - "{{ journaliser }}"
+            then:
+              - service: logbook.log
+                data:
+                  name: Poêle
+                  message: "{{ temp }} °C > {{ seuil }} °C : parallèle baissée de {{ actuelle }} à {{ reduite }} K"
+                  entity_id: !input parallele
+      - conditions:
+          - "{{ temp < (seuil | float - hyst | float) and actuelle != normale | float }}"
+        sequence:
+          - service: number.set_value
+            target:
+              entity_id: !input parallele
+            data:
+              value: "{{ normale }}"
+          - if:
+              - "{{ journaliser }}"
+            then:
+              - service: logbook.log
+                data:
+                  name: Poêle
+                  message: "{{ temp }} °C < {{ (seuil | float - hyst | float) | round(1) }} °C : parallèle remise de {{ actuelle }} à {{ normale }} K"
+                  entity_id: !input parallele
