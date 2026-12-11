@@ -50,6 +50,33 @@ blueprint:
             entity:
               filter:
                 - domain: input_text
+        mode_chaudiere:
+          name: Mode de fonctionnement de la chaudière
+          description: >
+            L'entité du mode de fonctionnement du circuit (select ou sensor), par
+            ex. « Mode de fonct. A1M1 » dans OptoV. La parallèle n'est baissée que
+            si ce mode fait partie des modes chauffage ci-dessous. Laisse vide pour
+            ne pas vérifier le mode.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain:
+                    - select
+                    - sensor
+                    - input_select
+        modes_chauffage:
+          name: Modes considérés comme « chauffage »
+          description: >
+            Les valeurs exactes du mode (telles qu'affichées par l'entité) pour
+            lesquelles la baisse est autorisée.
+          default:
+            - Chauffage + ECS
+            - Marche normale en permanence
+            - Marche réduite en permanence
+          selector:
+            text:
+              multiple: true
         autorisation:
           name: Interrupteur d'activation (optionnel)
           description: >
@@ -201,6 +228,8 @@ variables:
   cible: !input parallele
   memoire: !input memoire
   autorisation: !input autorisation
+  mode_chaudiere: !input mode_chaudiere
+  modes_chauffage: !input modes_chauffage
   seuil: !input seuil
   hyst: !input hysteresis
   baisse: !input baisse
@@ -224,7 +253,11 @@ action:
       actuelle: "{{ states(cible) | float(none) }}"
       memo: "{{ states(memoire) | float(none) }}"
       en_baisse: "{{ memo is not none }}"
-      autorise: "{{ autorisation in ['', none] or is_state(autorisation, 'on') }}"
+      mode_ok: >
+        {{ mode_chaudiere in ['', none]
+           or states(mode_chaudiere) in (modes_chauffage if modes_chauffage is list else [modes_chauffage]) }}
+      autorise: >
+        {{ (autorisation in ['', none] or is_state(autorisation, 'on')) and mode_ok }}
   - condition: template
     value_template: "{{ temp is not none and actuelle is not none }}"
   - choose:
