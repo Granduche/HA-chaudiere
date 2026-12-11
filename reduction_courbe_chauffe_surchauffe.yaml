@@ -1,0 +1,292 @@
+blueprint:
+  name: Chaudière – réduire la courbe de chauffe quand la pièce est trop chaude
+  author: Granduche
+  source_url: https://github.com/Granduche/HA-chaudiere/blob/main/blueprints/automation/chaudiere/reduction_courbe_chauffe_surchauffe.yaml
+  description: >
+    Quand la température d'une pièce (ex. le salon chauffé par un poêle à bois)
+    dépasse un seuil, la parallèle (niveau) de la courbe de chauffe est baissée
+    de X degrés **par rapport à sa valeur actuelle**. Cette valeur est mémorisée
+    dans un input_text, puis remise quand la pièce redescend sous
+    « seuil − hystérésis ».
+
+
+    **Avant de l'utiliser**, crée une entrée texte : Paramètres → Appareils et
+    services → Entrées → Créer une entrée → Texte (par ex. « Poêle – parallèle
+    mémorisée »). Elle est vide quand aucune baisse n'est en cours.
+
+
+    Prévu pour une chaudière Viessmann pilotée par OptoV, mais fonctionne avec
+    n'importe quelle entité « number ». La valeur n'est écrite que si elle doit
+    changer. Si la sonde ou la parallèle est indisponible, rien n'est fait.
+  domain: automation
+  input:
+    entites:
+      name: Capteurs et entités
+      icon: mdi:thermometer
+      input:
+        sonde:
+          name: Sonde de température intérieure
+          description: La sonde de la pièce chauffée par le poêle.
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+                  device_class: temperature
+        parallele:
+          name: Parallèle de la courbe de chauffe
+          description: >
+            L'entité « number » de la parallèle (niveau) de la courbe de chauffe,
+            par ex. « Parallèle courbe de chauffe A1 » dans OptoV.
+          selector:
+            entity:
+              filter:
+                - domain: number
+        memoire:
+          name: Mémoire de la parallèle (input_text)
+          description: >
+            Entrée texte où est gardée la parallèle d'avant la baisse. Vide =
+            pas de baisse en cours. Ne la modifie pas à la main pendant une baisse.
+          selector:
+            entity:
+              filter:
+                - domain: input_text
+        autorisation:
+          name: Interrupteur d'activation (optionnel)
+          description: >
+            Un input_boolean ou un switch. S'il est choisi, l'automatisation n'agit
+            que lorsqu'il est allumé (une baisse en cours est quand même annulée
+            quand la pièce refroidit). Laisse vide pour toujours agir.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain:
+                    - input_boolean
+                    - switch
+    temperatures:
+      name: Températures
+      icon: mdi:thermostat
+      input:
+        seuil:
+          name: Seuil
+          description: Au-dessus de cette température, la parallèle est baissée.
+          default: 21
+          selector:
+            number:
+              min: 10
+              max: 30
+              step: 0.1
+              unit_of_measurement: °C
+              mode: box
+        hysteresis:
+          name: Hystérésis
+          description: >
+            La parallèle mémorisée est remise sous « seuil − hystérésis ». Évite
+            les allers-retours autour du seuil.
+          default: 0.5
+          selector:
+            number:
+              min: 0
+              max: 5
+              step: 0.1
+              unit_of_measurement: °C
+              mode: box
+    reglages:
+      name: Parallèle
+      icon: mdi:chart-bell-curve
+      input:
+        baisse:
+          name: Baisse (X degrés)
+          description: De combien baisser la parallèle actuelle quand la pièce est trop chaude.
+          default: 5
+          selector:
+            number:
+              min: 1
+              max: 30
+              step: 1
+              unit_of_measurement: K
+              mode: box
+        parallele_mini:
+          name: Parallèle minimale
+          description: >
+            La parallèle ne descend jamais en dessous de cette valeur (en plus de
+            la limite propre à l'entité).
+          default: -13
+          selector:
+            number:
+              min: -20
+              max: 50
+              step: 1
+              unit_of_measurement: K
+              mode: box
+    temporisation:
+      name: Temporisation
+      icon: mdi:timer-outline
+      input:
+        delai:
+          name: Délai de confirmation
+          description: Durée pendant laquelle la température doit rester au-delà du seuil avant d'agir.
+          default:
+            minutes: 10
+          selector:
+            duration: {}
+        intervalle_rattrapage:
+          name: Vérification périodique
+          description: >
+            Revérifie régulièrement l'état, pour rattraper un changement manqué
+            (sonde indisponible, écriture échouée…).
+          default: "/30"
+          selector:
+            select:
+              options:
+                - label: Toutes les 10 minutes
+                  value: "/10"
+                - label: Toutes les 15 minutes
+                  value: "/15"
+                - label: Toutes les 30 minutes
+                  value: "/30"
+                - label: Toutes les heures
+                  value: "0"
+        rattrapage_actif:
+          name: Activer la vérification périodique
+          default: true
+          selector:
+            boolean: {}
+        delai_demarrage:
+          name: Attente après le démarrage de Home Assistant
+          description: Laisse le temps à l'intégration de lire la chaudière.
+          default:
+            minutes: 2
+          selector:
+            duration: {}
+    journal:
+      name: Journal
+      icon: mdi:notebook-outline
+      input:
+        journaliser:
+          name: Noter chaque changement dans le journal de bord
+          default: true
+          selector:
+            boolean: {}
+
+mode: queued
+max: 3
+
+trigger_variables:
+  t_sonde: !input sonde
+  t_seuil: !input seuil
+  t_hyst: !input hysteresis
+
+trigger:
+  - platform: numeric_state
+    entity_id: !input sonde
+    above: !input seuil
+    for: !input delai
+    id: chaud
+  - platform: template
+    value_template: >
+      {{ states(t_sonde) | float(none) is not none
+         and states(t_sonde) | float < (t_seuil | float - t_hyst | float) }}
+    for: !input delai
+    id: froid
+  - platform: homeassistant
+    event: start
+    id: demarrage
+  - platform: time_pattern
+    minutes: !input intervalle_rattrapage
+    id: rattrapage
+
+variables:
+  sonde: !input sonde
+  cible: !input parallele
+  memoire: !input memoire
+  autorisation: !input autorisation
+  seuil: !input seuil
+  hyst: !input hysteresis
+  baisse: !input baisse
+  mini_utilisateur: !input parallele_mini
+  rattrapage_actif: !input rattrapage_actif
+  journaliser: !input journaliser
+  mini: >
+    {{ [mini_utilisateur | float, state_attr(cible, 'min') | float(-100)] | max }}
+
+condition:
+  - "{{ trigger.id != 'rattrapage' or rattrapage_actif }}"
+
+action:
+  - if:
+      - condition: trigger
+        id: demarrage
+    then:
+      - delay: !input delai_demarrage
+  - variables:
+      temp: "{{ states(sonde) | float(none) }}"
+      actuelle: "{{ states(cible) | float(none) }}"
+      memo: "{{ states(memoire) | float(none) }}"
+      en_baisse: "{{ memo is not none }}"
+      autorise: "{{ autorisation in ['', none] or is_state(autorisation, 'on') }}"
+  - condition: template
+    value_template: "{{ temp is not none and actuelle is not none }}"
+  - choose:
+      # 1. Trop chaud, pas encore de baisse : mémoriser la valeur actuelle puis baisser
+      - conditions:
+          - "{{ autorise and temp > seuil | float and not en_baisse }}"
+        sequence:
+          - variables:
+              reduite: "{{ [actuelle - baisse | float, mini | float] | max }}"
+          - service: input_text.set_value
+            target:
+              entity_id: !input memoire
+            data:
+              value: "{{ actuelle }}"
+          - if:
+              - "{{ reduite != actuelle }}"
+            then:
+              - service: number.set_value
+                target:
+                  entity_id: !input parallele
+                data:
+                  value: "{{ reduite }}"
+          - if:
+              - "{{ journaliser }}"
+            then:
+              - service: logbook.log
+                data:
+                  name: Chaudière
+                  message: "{{ temp }} °C > {{ seuil }} °C : parallèle {{ actuelle }} K mémorisée, baissée à {{ reduite }} K"
+                  entity_id: !input parallele
+      # 2. Baisse en cours, toujours chaud : rattraper une écriture manquée
+      - conditions:
+          - "{{ autorise and temp > (seuil | float - hyst | float) and en_baisse
+                and actuelle != [memo - baisse | float, mini | float] | max }}"
+        sequence:
+          - service: number.set_value
+            target:
+              entity_id: !input parallele
+            data:
+              value: "{{ [memo - baisse | float, mini | float] | max }}"
+      # 3. Refroidi, baisse en cours : remettre la valeur mémorisée
+      - conditions:
+          - "{{ temp < (seuil | float - hyst | float) and en_baisse }}"
+        sequence:
+          - if:
+              - "{{ actuelle != memo }}"
+            then:
+              - service: number.set_value
+                target:
+                  entity_id: !input parallele
+                data:
+                  value: "{{ memo }}"
+          - service: input_text.set_value
+            target:
+              entity_id: !input memoire
+            data:
+              value: ""
+          - if:
+              - "{{ journaliser }}"
+            then:
+              - service: logbook.log
+                data:
+                  name: Chaudière
+                  message: "{{ temp }} °C < {{ (seuil | float - hyst | float) | round(1) }} °C : parallèle remise de {{ actuelle }} à {{ memo }} K"
+                  entity_id: !input parallele
